@@ -16,4 +16,5 @@
 # 1.1: Android multiple api support, major ln_glgui renderloop timing change
 # 1.1.1: Bug fixes, better android support, ln_jScheme module
 # 1.1.2: Library updates, android toolchain revision, miscellaneous fixes
-1.0.10
+# 1.2: Make Gambit 4.9.8 default, android gradle buiding, library updates
+1.2
