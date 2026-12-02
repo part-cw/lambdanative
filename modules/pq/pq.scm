@@ -90,6 +90,7 @@ end-of-c-declare
 (define CONNECTION_AUTHENTICATING ((c-lambda () ConnStatusType "___result = CONNECTION_AUTHENTICATING;")))
 
 (define pq-connect (c-lambda (char-string) (pointer void) "PQconnectdb"))
+(define pq-status (c-lambda ((pointer void)) int "PQstatus"))
 (define pq-finish (c-lambda ((pointer void)) void "PQfinish"))
 (define pq-exec (c-lambda ((pointer void) char-string) (pointer void) "PQexec"))
 (define pq-host (c-lambda ((pointer void)) char-string "PQhost"))
@@ -112,12 +113,12 @@ end-of-c-declare
       (let ((nrows (pq-ntuples result))
 	    (ncols (pq-nfields result)))
 	(let loop ((j 0)(out '()))
-	  (if (= ncols j) out
-	    (append out (loop (fx+ j 1)
-			      (let loop2 ((i 0)(col '()))
-				(if (fx= i ncols) col
-				  (loop2 (fx+ i 1)
-					 (append col (list (pq-get-value result i j))))))))))
-      #f))))
+	  (if (fx= j nrows) (begin (pq-clear result) out)
+            (loop (fx+ j 1)
+                  (let loop2 ((i 0)(row '()))
+                    (if (fx= i ncols) (append out (list row))
+                      (loop2 (fx+ i 1)
+                             (append row (list (pq-get-value result j i))))))))))
+      #f)))
 
 ;; eof
