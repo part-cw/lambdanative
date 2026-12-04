@@ -1,6 +1,6 @@
 #|
 LambdaNative - a cross-platform Scheme framework
-Copyright (c) 2009-2013, University of British Columbia
+Copyright (c) 2009-2026, University of British Columbia
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or
@@ -53,13 +53,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 (define rupi:decompress u8vector-decompress)
 
 ;; Declarations of available encryption algorithms
-(define rupi:magic (list (string->u8vector "RupiB"))) ;; 5 characters [Rupi+Encrytiontype]
-(define rupi:encode (list u8vector-encrypt-blowfish))
-(define rupi:decode (list u8vector-decrypt-blowfish))
-(define rupi:setkey (list u8vector-setkey-blowfish))
+;; Index 0 = Legacy Blowfish ("RupiB"), Index 1 = AES-256-GCM ("RupiA")
+(define rupi:magic  (list (string->u8vector "RupiB") (string->u8vector "RupiA")))
+(define rupi:encode (list u8vector-encrypt-blowfish u8vector-encrypt-aes256-gcm))
+(define rupi:decode (list u8vector-decrypt-blowfish u8vector-decrypt-aes256-gcm))
+(define rupi:setkey (list u8vector-setkey-blowfish u8vector-setkey-aes256))
 
-;; The default uses Blowfish for encryption
-(define rupi:magicidx 0)
+;; Default new clients to AES-256-GCM ("RupiA"), while servers still accept both
+(define rupi:magicidx 1)
 
 ;; Length conversion functions
 (define (rupi:length->data l)
@@ -80,7 +81,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
     0))
 
 (define (rupi:write keyidx data0 port magicidx)
-  (let* ((data ((list-ref rupi:encode rupi:magicidx) keyidx (rupi:compress data0)))
+  (let* ((data ((list-ref rupi:encode magicidx) keyidx (rupi:compress data0)))
          (l (u8vector-length data))
          (lv (rupi:length->data l)))
     (write-subu8vector (list-ref rupi:magic magicidx) 0 5 port)
@@ -99,7 +100,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
              (if (fx>= l 2)
                (begin
                  (read-subu8vector data 0 l port)
-                 (list ridx (rupi:decompress ((list-ref rupi:decode ridx) keyidx data)))
+                 (let ((dec ((list-ref rupi:decode ridx) keyidx data)))
+                   (if dec (list ridx (rupi:decompress dec)) #f))
                )
                #f
              )
@@ -192,7 +194,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 (define (rupi-server store keyidx key addr port upiproc)
   (for-each (lambda (keyset) (keyset keyidx key)) rupi:setkey)
-  (thread-start! (make-safe-thread (rupi:server store keyidx addr port upiproc) 'rupi-server)))
+  (let ((flag (box #t)))
+    (thread-start! (make-safe-thread (rupi:server store keyidx addr port upiproc flag) 'rupi-server))
+    flag))
+
+(define (rupi-server-close srv)
+  (if (box? srv) (set-box! srv #f)))
+
+(define (rupi-client-close t)
+  (let ((p (if (table? t) (table-ref t "CmdPort" #f) #f)))
+    (if p (begin (rupi:safecall close-port p) (table-set! t "CmdPort" #f)))))
 
 (define (rupi:serve port keyidx store upiproc)
   (with-exception-catcher
@@ -213,21 +224,22 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
     )
 ))
 
-(define (rupi:server store keyidx addr port upiproc)
+(define (rupi:server store keyidx addr port upiproc flag)
   (lambda ()
-  (let ((accept-port (open-tcp-server
-           (list server-address: addr port-number: port reuse-address: #t
-         ))))
-    (rupi:log 0 "rupi:server starting at " addr ":" port)
-    (let loop ()
-      (let ((connection (read accept-port)))
-        (if (not (eof-object? connection)) (begin
-          (rupi:log 1 "rupi:server thread number " rupi:thread-num)
-          (set! rupi:thread-num (fx+ rupi:thread-num 1))
-          (thread-start! (make-safe-thread (lambda () (rupi:serve connection keyidx store upiproc)) 'rupi:connection))
-          (loop))
-        )))
-)))
+    (let ((accept-port (open-tcp-server
+           (list server-address: addr port-number: port reuse-address: #t))))
+      (rupi:log 0 "rupi:server starting at " addr ":" port)
+      (input-port-timeout-set! accept-port 0.05 (lambda () #f))
+      (let loop ()
+        (if (unbox flag)
+          (let ((connection (read accept-port)))
+            (if (port? connection)
+              (begin
+                (rupi:log 1 "rupi:server thread number " rupi:thread-num)
+                (set! rupi:thread-num (fx+ rupi:thread-num 1))
+                (thread-start! (make-safe-thread (lambda () (rupi:serve connection keyidx store upiproc)) 'rupi:connection))))
+            (loop))
+          (rupi:safecall close-port accept-port))))))
 
 ;; unit tests
 ;; -----------------
@@ -235,36 +247,39 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 (unit-test "rupi-u8vector" "1000 random u8vectors sent/received by rupi"
   (lambda ()
     (let* ((store "rupi-test")
-           (rupi:key (random-u8vector 8))
+           (rupi:key (random-u8vector 32))
            (rupi:addr (u8vector 127 0 0 1))
            (rupi:port (+ 8000 (random-integer 100)))
            (upi-cmd (lambda (st l) l))
-           (rc (rupi-client 0 rupi:key rupi:addr rupi:port)))
-      (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)
+           (rc (rupi-client 0 rupi:key rupi:addr rupi:port))
+           (srv (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)))
       (thread-sleep! 0.5)
-      (let loop ((n 1000))
+      (let ((res (let loop ((n 1000))
         (if (fx= n 0)
           #t
           (if (let* ((datalen (random-integer 100000))
                      (data (random-u8vector datalen)))
-                (not (equal? data (rupi-cmd rc data))))
+                 (not (equal? data (rupi-cmd rc data))))
             #f
             (loop (fx- n 1)))
-      ))
-    )
+          ))))
+        (rupi-client-close rc)
+        (thread-sleep! 0.1)
+        (rupi-server-close srv)
+        res))
   ))
 
 (unit-test "rupi-list" "1000 random number lists sent/received by rupi"
   (lambda ()
     (let* ((store "rupi-test")
-           (rupi:key (random-u8vector 8))
+           (rupi:key (random-u8vector 32))
            (rupi:addr (u8vector 127 0 0 1))
            (rupi:port (+ 8000 (random-integer 100)))
            (upi-cmd (lambda (st l) l))
-           (rc (rupi-client 0 rupi:key rupi:addr rupi:port)))
-      (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)
+           (rc (rupi-client 0 rupi:key rupi:addr rupi:port))
+           (srv (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)))
       (thread-sleep! 0.5)
-      (let loop ((n 1000))
+      (let ((res (let loop ((n 1000))
         (if (fx= n 0)
           #t
           (if (let* ((datalen (random-integer 10000))
@@ -272,30 +287,55 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
                 (not (equal? data (rupi-cmd rc data))))
             #f
             (loop (fx- n 1)))
-      ))
-    )
+        ))))
+        (rupi-client-close rc)
+        (thread-sleep! 0.1)
+        (rupi-server-close srv)
+        res))
   ))
 
 (unit-test "rupi-bool" "1000 random booleans sent/received by rupi"
   (lambda ()
     (let* ((store "rupi-test")
-           (rupi:key (random-u8vector 8))
+           (rupi:key (random-u8vector 32))
            (rupi:addr (u8vector 127 0 0 1))
            (rupi:port (+ 8000 (random-integer 100)))
            (upi-cmd (lambda (st l) l))
-           (rc (rupi-client 0 rupi:key rupi:addr rupi:port)))
-      (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)
+           (rc (rupi-client 0 rupi:key rupi:addr rupi:port))
+           (srv (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)))
       (thread-sleep! 0.5)
-      (let loop ((n 1000))
+      (let ((res (let loop ((n 1000))
         (if (fx= n 0)
           #t
           (if (let ((data (list "Booleans" (fx= (random-integer 2) 1)
-                                (fx= (random-integer 2) 1) (fx= (random-integer 2) 1))))
-                (not (equal? data (rupi-cmd rc data))))
+                            (fx= (random-integer 2) 1) (fx= (random-integer 2) 1))))
+            (not (equal? data (rupi-cmd rc data))))
             #f
             (loop (fx- n 1)))
-      ))
-    )
+        ))))
+        (rupi-client-close rc)
+        (thread-sleep! 0.1)
+        (rupi-server-close srv)
+        res))
   ))
+
+(unit-test "rupi-blowfish-compat" "Legacy RupiB client works against multi-mode server"
+  (lambda ()
+    (let* ((store "rupi-test")
+           (rupi:key (random-u8vector 32))
+           (rupi:addr (u8vector 127 0 0 1))
+           (rupi:port (+ 8200 (random-integer 100)))
+           (upi-cmd (lambda (st l) l))
+           (saved-idx rupi:magicidx))
+      (rupi-server store 0 rupi:key rupi:addr rupi:port upi-cmd)
+      (thread-sleep! 0.5)
+      (set! rupi:magicidx 0)
+      (let* ((rc (rupi-client 0 rupi:key rupi:addr rupi:port))
+             (res (equal? '("compat" 42) (rupi-cmd rc '("compat" 42)))))
+        (set! rupi:magicidx saved-idx)
+        (rupi-client-close rc)
+        (thread-sleep! 0.1)
+        (rupi-server-close srv)
+        res))))
 
 ;; eof
