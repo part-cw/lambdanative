@@ -64,6 +64,27 @@ static   SSL_CTX *ctx=0;
 static int check_chain=0;
 static char chainfile[256];
 
+static int pqc_strict = 0;
+static char custom_groups[256] = "";
+static char custom_sigalgs[256] = "";
+
+static int httpsclient_set_strict(int strict) {
+  pqc_strict = strict ? 1 : 0;
+  return 1;
+}
+
+static int httpsclient_set_groups(const char *groups) {
+  strncpy(custom_groups, groups ? groups : "", 255);
+  custom_groups[255] = '\0';
+  return 1;
+}
+
+static int httpsclient_set_sigalgs(const char *sigalgs) {
+  strncpy(custom_sigalgs, sigalgs ? sigalgs : "", 255);
+  custom_sigalgs[255] = '\0';
+  return 1;
+}
+
 #ifdef WIN32
 #include <ws2tcpip.h>
 #define bzero(a, b) memset(a, 0x0, b)
@@ -127,12 +148,30 @@ static int httpsclient_open(char *host, int port, int use_keys, char *cert, char
     } else { return 0; }
   }
   SSL_load_error_strings();
-  SSL_library_init();
+  OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL); //replaces deprecated SSL_library_init
   ctx = SSL_CTX_new(TLS_client_method());
   if ( ctx == NULL ) { return 0; }
-  ret = SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-  ret = SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
-  if (ret <= 0) { return 0; }
+
+  int min_ver = pqc_strict ? TLS1_3_VERSION : TLS1_2_VERSION;
+  const char *ciphers13 = pqc_strict ? "TLS_AES_256_GCM_SHA384"
+    : "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256";
+  const char *groups = custom_groups[0] ? custom_groups
+    : (pqc_strict ? "MLKEM1024:SecP384r1MLKEM1024"
+                  : "MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:P-384:X25519:P-256");
+  const char *sigalgs = custom_sigalgs[0] ? custom_sigalgs
+    : (pqc_strict ? "mldsa87:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384"
+                  : "mldsa87:mldsa65:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:"
+                    "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha256");
+
+  if (!SSL_CTX_set_min_proto_version(ctx, min_ver) ||
+      !SSL_CTX_set_ciphersuites(ctx, ciphers13) ||
+      !SSL_CTX_set1_groups_list(ctx, groups) ||
+      !SSL_CTX_set1_sigalgs_list(ctx, sigalgs)) {
+    SSL_CTX_free(ctx); ctx = 0; close(s); s = 0; return 0;
+  }
+  if (!pqc_strict) {
+    SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+  }
 
   // If we want to use key for authentication.
   if (use_keys == 1) {
@@ -150,24 +189,28 @@ static int httpsclient_open(char *host, int port, int use_keys, char *cert, char
     if (!ret) { return 0; }
   }
 
-  // Continue setting up the SSL connection
+  // Initialize SSL structure and bind to socket descriptor
   ssl = SSL_new(ctx);
-  if ( ssl == NULL ){ return 0; }
-  ret = SSL_set_fd(ssl, s);
-  if ( ret == 0 ){ return 0; }
+  if (ssl == NULL || SSL_set_fd(ssl, s) == 0) {
+    if (ssl) SSL_free(ssl);
+    SSL_CTX_free(ctx); ctx = 0; return 0;
+  }
   if (check_chain == 1) {
-    ret = SSL_set_tlsext_host_name(ssl,host);
-    if (!ret) { return 0; }
-    ret = SSL_set1_host(ssl, host);
-    if (!ret) { return 0; }
+    if (!SSL_set_tlsext_host_name(ssl, host) || !SSL_set1_host(ssl, host)) {
+      SSL_free(ssl); ssl = 0; SSL_CTX_free(ctx); ctx = 0; return 0;
+    }
   }
 
+  // Perform handshake with retry logic for WANT_READ
   int retries = 0;
-  while (1) {
-    ret=SSL_connect(ssl);
-    if (ret==1) break;
-    // wait for call to complete
-    if (retries++<1000&&SSL_get_error(ssl,ret)==SSL_ERROR_WANT_READ ) continue;
+  while ((ret = SSL_connect(ssl)) != 1) {
+   // Log negotiated TLS version and key exchange group
+    const char *group_name = SSL_get0_group_name(ssl);
+    if (group_name != NULL && strstr(group_name, "MLKEM") == NULL) {
+      log_c("httpsclient warning: server did not negotiate PQC key exchange");
+    }
+    if (retries++ < 1000 && SSL_get_error(ssl, ret) == SSL_ERROR_WANT_READ) continue;
+    SSL_free(ssl); ssl = 0; SSL_CTX_free(ctx); ctx = 0;
     return 0;
   }
   return 1;
@@ -195,6 +238,24 @@ end-of-c-declare
     ((c-lambda (char-string) bool "httpsclient_setchain") certchain)
     #f
   ))
+
+(define (httpsclient-set-strict! strict?)
+  ((c-lambda (int) bool "httpsclient_set_strict") (if strict? 1 0)))
+
+(define (httpsclient-set-groups! groups)
+  ((c-lambda (char-string) bool "httpsclient_set_groups") groups))
+
+(define (httpsclient-set-sigalgs! sigalgs)
+  ((c-lambda (char-string) bool "httpsclient_set_sigalgs") sigalgs))
+
+(define httpsclient-negotiated-group
+  (c-lambda () char-string
+    "const char *g = ssl ? SSL_get0_group_name(ssl) : NULL;
+     ___result = (char*)(g ? g : \"\");"))
+
+(define httpsclient-negotiated-version
+  (c-lambda () char-string
+    "___result = (char*)(ssl ? SSL_get_version(ssl) : \"\");"))
 
 (define (httpsclient-open host . port)
   (if (fx= (length port) 1)
@@ -226,7 +287,11 @@ end-of-c-declare
         (thread-sleep! 0.1)
         (loop))))))
 
-(define httpsclient-close (c-lambda () void "if (ssl) SSL_shutdown(ssl); if (ctx) SSL_CTX_free(ctx); if (s) close(s);"))
+(define httpsclient-close
+  (c-lambda () void
+    "if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); ssl = 0; }
+     if (ctx) { SSL_CTX_free(ctx); ctx = 0; }
+     if (s) { close(s); s = 0; }"))
 
 ;; ------
 ;; simple test code - this just sends a GET command and dumps the response
@@ -252,15 +317,24 @@ end-of-c-declare
 
 (unit-test "httpsclient-validation" "Verifying httpsclient accepts and rejects clients correctly"
   (lambda () (let ((goodhost (list "sha256.badssl.com" #t))
+                   (pqhost (list "cloudflareresearch.com" #t))
                    (wronghost (list "wrong.host.badssl.com" #f))
-                   (untrustedroot (list "untrusted-root.badssl.com" #f)))
+                   (untrustedroot (list "untrusted-root.badssl.com" #f))
+                   (strictfail (list "sha256.badssl.com" #f)))
     (define (httpsclient:test-handshake h)
       (let* ((host (car h))
              (expected (cadr h))
              (ret (httpsclient-open host)))
         (httpsclient-close)
-        (eq? (= ret 1) expected)
-      ))
-    (and (httpsclient:test-handshake goodhost) (httpsclient:test-handshake wronghost) (httpsclient:test-handshake untrustedroot))
-  )))
+        (eq? (= ret 1) expected)))
+    (httpsclient-set-strict! #f)
+    (let ((ok1 (and (httpsclient:test-handshake goodhost)
+                    (httpsclient:test-handshake pqhost)
+                    (httpsclient:test-handshake wronghost)
+                    (httpsclient:test-handshake untrustedroot))))
+      (httpsclient-set-strict! #t)
+      (let ((ok2 (httpsclient:test-handshake strictfail)))
+        (httpsclient-set-strict! #f)
+        (and ok1 ok2))))))
+
 ;; eof
