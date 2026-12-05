@@ -44,9 +44,10 @@ jobs:
           gambit-c gcc14 gcc14-c++ ghostscript git grep inkscape \
           ImageMagick-devel java-25-openjdk-devel libtool \
           libXext-devel make mesa-libGL-devel mesa-libGLU-devel \
-          netpbm-devel patch perl-FindBin poppler-utils portaudio \
-          procps-ng python3-sdkmanager sed tar tcl-devel texlive \
-          texlive-ps2eps tree xorg-x11-server-Xvfb wget which zip
+          netpbm-devel patch perl-FindBin perl-IPC-Cmd poppler-utils \
+          portaudio procps-ng python3-sdkmanager sed tar tcl-devel \
+          texlive texlive-ps2eps tree xorg-x11-server-Xvfb wget which \
+          zip
 
     - name: prepare lambdanative
       run : |
