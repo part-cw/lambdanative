@@ -1,1 +1,1 @@
-libcrypto libssl libpgcommon_shlib libpgport libpq
+libpq libpgcommon_shlib libpgport_shlib libssl libcrypto

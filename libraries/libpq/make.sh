@@ -12,7 +12,7 @@ else
 fi
 
 
-package_configure $EXTRACONF --with-openssl --without-libcurl --without-readline --without-libxml --disable-nls --without-icu --without-python --without-perl --without-tcl --without-ldap --without-gssapi --disable-rpath
+package_configure $EXTRACONF --with-openssl --with-includes=$SYS_PREFIX/include --with-libraries=$SYS_PREFIX/lib --without-zlib --without-libcurl --without-readline --without-libxml --disable-nls --without-icu --without-python --without-perl --without-tcl --without-ldap --without-gssapi --disable-rpath
 
 package_make MAKELEVEL=0 -C src/include
 package_make MAKELEVEL=0 -C src/common
@@ -24,7 +24,7 @@ assertfile ./src/common/libpgcommon_shlib.a
 assertfile ./src/port/libpgport.a
 cp ./src/interfaces/libpq/libpq.a $SYS_PREFIX/lib
 cp ./src/common/libpgcommon_shlib.a $SYS_PREFIX/lib
-cp ./src/port/libpgport.a $SYS_PREFIX/lib
+cp ./src/port/libpgport_shlib.a $SYS_PREFIX/lib
 cp ./src/interfaces/libpq/libpq-fe.h $SYS_PREFIX/include
 cp ./src/include/postgres_ext.h $SYS_PREFIX/include
 

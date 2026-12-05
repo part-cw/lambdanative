@@ -104,6 +104,7 @@ end-of-c-declare
 (define pq-ntuples (c-lambda ((pointer void)) int "PQntuples"))
 (define pq-nfields (c-lambda ((pointer void)) int "PQnfields"))
 (define pq-fname (c-lambda ((pointer void) int) char-string "PQfname"))
+(define pq-get-is-null (c-lambda ((pointer void) int int) bool "PQgetisnull"))
 
 
 (define (pq-query conn query)
