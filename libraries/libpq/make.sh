@@ -22,7 +22,7 @@ package_make MAKELEVEL=0 -C src/interfaces/libpq
 
 assertfile ./src/interfaces/libpq/libpq.a
 assertfile ./src/common/libpgcommon_shlib.a
-assertfile ./src/port/libpgport_shblib.a
+assertfile ./src/port/libpgport_shlib.a
 cp ./src/interfaces/libpq/libpq.a $SYS_PREFIX/lib
 cp ./src/common/libpgcommon_shlib.a $SYS_PREFIX/lib
 cp ./src/port/libpgport_shlib.a $SYS_PREFIX/lib
