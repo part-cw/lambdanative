@@ -1,4 +1,4 @@
-PKGURL=https://jpegclub.org/reference/wp-content/uploads/2026/01/jpegsrc.v10.tar.gz
+PKGURL=http://ijg.org/files/jpegsrc.v10.tar.gz
 PKGHASH=73eab5302331c845d3d4b02b83fc1d22c4b276c9
 
 package_download $PKGURL $PKGHASH
